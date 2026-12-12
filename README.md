@@ -1,5 +1,9 @@
 # Sellable? — Solana Long-Tail Wallet Triage
 
+**Live app:** https://zhauxxx23.github.io/sellable-solana-triage/  
+**Demo video:** https://x.com/elaxdoi/status/2131559801784336484
+
+
 **Your wallet says $X. How much can you actually exit?**
 
 Airdrop hunters hold dozens of Solana tokens. Most have no pool, dust liquidity, or a
