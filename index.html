@@ -25,7 +25,7 @@
 
 <section class="settings" id="settings" hidden>
   <div class="settings-grid">
-    <label>CoinGecko API key <span class="hint">(optional — without one, the keyless GeckoTerminal API is used. Key is stored only in your browser and sent only to CoinGecko.)</span>
+    <label>CoinGecko API key <span class="hint">(recommended — with an Analyst / Pro key, wallet holdings come from CoinGecko's wallet-balances endpoint, which is far more reliable than public Solana RPCs. Without one, holdings use RPC fallback and markets use the keyless GeckoTerminal API. Key is stored only in your browser and sent only to CoinGecko.)</span>
       <input type="password" id="cg-key" placeholder="CG-…" autocomplete="off" spellcheck="false">
     </label>
     <label>Key type
@@ -34,8 +34,8 @@
         <option value="pro">Analyst / Pro (pro-api.coingecko.com)</option>
       </select>
     </label>
-    <label>Solana RPC endpoint <span class="hint">(leave blank for public fallbacks)</span>
-      <input type="url" id="rpc-url" placeholder="https://api.mainnet-beta.solana.com" spellcheck="false">
+    <label>Solana RPC endpoint <span class="hint">(fallback only — leave blank for public fallbacks)</span>
+      <input type="url" id="rpc-url" placeholder="https://public.rpc.solanavibestation.com" spellcheck="false">
     </label>
     <label>Dust threshold (USD)
       <input type="number" id="th-dust" min="0" step="0.1" value="1">
@@ -156,7 +156,9 @@
       </div>
       <div>
         <h4>Data sources</h4>
-        <p>Holdings come from Solana RPC (<code>getTokenAccountsByOwner</code>, SPL Token + Token-2022).
+        <p>Holdings come from CoinGecko's wallet-balances endpoint when you supply an
+        Analyst / Pro API key (public Solana RPCs often block browser token-account scans),
+        otherwise from Solana RPC (<code>getTokenAccountsByOwner</code>, SPL Token + Token-2022) as fallback.
         Prices, pool reserve, volume, FDV and market cap come from CoinGecko onchain data —
         via the <a href="https://docs.coingecko.com/reference/onchain-intro" target="_blank" rel="noopener">CoinGecko API</a>
         when you supply a key, otherwise via the keyless
@@ -177,6 +179,7 @@
 <canvas id="share-canvas" width="1200" height="630" hidden></canvas>
 
 <script src="assets/classify.js"></script>
+<script src="assets/holdings.js"></script>
 <script src="assets/sample-data.js"></script>
 <script src="assets/app.js"></script>
 </body>

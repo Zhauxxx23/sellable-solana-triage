@@ -52,7 +52,11 @@ Deep links: `?wallet=<address>` auto-scans; `?sample=1` loads the snapshot.
 CoinGecko onchain data is the core of the product — every classification decision
 comes from it. Two interchangeable paths, same response schema:
 
-1. **CoinGecko API (with your key)** — enter a key in **Settings**. The app calls
+1. **CoinGecko API (with your key)** — enter a key in **Settings**. Holdings come
+   first from the wallet-balances endpoint
+   `GET https://pro-api.coingecko.com/api/v3/onchain/wallets/{address}/balances?networks=solana`
+   (Analyst plan or above; paginated `per_page=100`), because public Solana RPCs
+   often block browser token-account scans. Market enrichment then calls
    `GET https://api.coingecko.com/api/v3/onchain/networks/solana/tokens/multi/{mints}`
    with the `x-cg-demo-api-key` header (Demo keys), or
    `https://pro-api.coingecko.com/api/v3/onchain/...` with `x-cg-pro-api-key`
@@ -75,14 +79,19 @@ attributed in the UI header, methodology section, footer, and share card.
 
 ## How Solana is used
 
-- **Holdings**: JSON-RPC `getTokenAccountsByOwner` for both the SPL Token program
-  (`Tokenkeg…`) and Token-2022 (`TokenzQd…`), `jsonParsed` encoding; empty token
-  accounts filtered, duplicate mints merged.
-- **Native balance**: `getBalance`, shown separately (SOL is always liquid; its USD
-  value uses the wrapped-SOL price from the same CoinGecko response when available).
-- **Endpoints**: public RPCs with automatic fallback
-  (`api.mainnet-beta.solana.com` → `solana-rpc.publicnode.com` → `rpc.ankr.com/solana`),
-  or a custom RPC in Settings. 15s timeout per attempt.
+- **Holdings (primary, with CoinGecko key)**: CoinGecko wallet-balances endpoint
+  for `networks=solana` — native SOL reported separately, SPL holdings mapped into
+  the same model (`balance`, falling back to `balance_raw / 10^decimals` per docs).
+- **Holdings (RPC fallback, no key or balances failure)**: JSON-RPC
+  `getTokenAccountsByOwner` for both the SPL Token program (`Tokenkeg…`) and
+  Token-2022 (`TokenzQd…`), `jsonParsed` encoding; empty token accounts filtered,
+  duplicate mints merged. Public RPCs are unreliable from browsers, so if this path
+  fails the app says so and points at the API-key fix instead of a bare error.
+- **Native balance**: from the balances response, or `getBalance` on the RPC path;
+  shown separately (SOL is always liquid).
+- **Endpoints**: public RPC fallbacks in order
+  (`public.rpc.solanavibestation.com` → `api.mainnet-beta.solana.com` →
+  `solana-rpc.publicnode.com`), or a custom RPC in Settings. 15s timeout per attempt.
 - **Read-only by design**: no wallet connection, no signing, no transactions. You paste
   an address; nothing can be moved. Address input is validated as base58 / 32 bytes
   before any network call.
@@ -110,7 +119,7 @@ unsellable. This tool triages; it does not promise an exit, and it is not financ
 The classification engine (`assets/classify.js`) is pure logic with unit tests:
 
 ```bash
-node --test tests/classify.test.js   # 13 tests, no dependencies
+node --test tests/classify.test.js tests/holdings.test.js   # 24 tests, no dependencies
 ```
 
 ## Project layout
@@ -118,10 +127,11 @@ node --test tests/classify.test.js   # 13 tests, no dependencies
 ```
 index.html              UI shell + methodology section
 assets/styles.css       dark trader-tool theme
-assets/app.js           RPC scan, CoinGecko/GeckoTerminal enrichment, rendering, share card
+assets/app.js           holdings scan, CoinGecko/GeckoTerminal enrichment, rendering, share card
+assets/holdings.js      holdings source selection + CoinGecko balances parsing (pure logic)
 assets/classify.js      pure classification engine (browser + Node)
 assets/sample-data.js   labelled offline sample snapshot (2026-12-10)
-tests/classify.test.js  unit tests for the engine
+tests/                  unit tests for classification + holdings parsing
 docs/                   screenshots
 .env.example            optional local-dev config reference (no real keys)
 ```
