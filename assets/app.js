@@ -2,8 +2,12 @@
  * Sellable? — Solana long-tail wallet triage.
  *
  * Data paths:
- *  1. Holdings: Solana JSON-RPC getTokenAccountsByOwner (SPL Token + Token-2022)
- *     against public endpoints with fallbacks (or a user-supplied RPC).
+ *  1. Holdings: with a CoinGecko API key, the CoinGecko wallet-balances
+ *     endpoint (GET /onchain/wallets/{address}/balances?networks=solana,
+ *     Analyst+) is primary — public Solana RPCs often block browser
+ *     token-account scans. Without a key (or if balances fails), holdings
+ *     fall back to Solana JSON-RPC getTokenAccountsByOwner (SPL Token +
+ *     Token-2022) against public endpoints (or a user-supplied RPC).
  *  2. Markets: CoinGecko onchain API when the user supplies a key
  *     (api.coingecko.com/api/v3/onchain/...), otherwise the keyless
  *     GeckoTerminal public API (api.geckoterminal.com/api/v2/...) —
@@ -15,17 +19,14 @@
 (function () {
   'use strict';
   var C = window.SellableClassify;
+  var H = window.SellableHoldings;
 
   var DEMO_WALLET = 'CPGu9iEiVeGXBAEqAQb5tDdD9dgFvH2UNKM9KVve7jKA';
   var TOKEN_PROGRAMS = [
     'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',   // SPL Token
     'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'    // Token-2022
   ];
-  var DEFAULT_RPCS = [
-    'https://api.mainnet-beta.solana.com',
-    'https://solana-rpc.publicnode.com',
-    'https://rpc.ankr.com/solana'
-  ];
+  var DEFAULT_RPCS = H.DEFAULT_RPCS;
   var BATCH = 30;               // mints per multi-token request
   var MAX_ENRICH = 300;         // cap enrichment; remainder shown as UNKNOWN
   var CACHE_TTL_MS = 5 * 60 * 1000;
@@ -128,13 +129,10 @@
   function marketConfig() {
     var key = els['cg-key'].value.trim();
     if (key) {
-      var pro = els['cg-key-type'].value === 'pro';
-      return {
-        base: pro ? 'https://pro-api.coingecko.com/api/v3/onchain'
-                  : 'https://api.coingecko.com/api/v3/onchain',
-        headers: pro ? { 'x-cg-pro-api-key': key } : { 'x-cg-demo-api-key': key },
-        name: 'CoinGecko API'
-      };
+      var ep = H.balancesEndpoint(els['cg-key-type'].value);
+      var headers = {};
+      headers[ep.headerName] = key;
+      return { base: ep.base, headers: headers, name: 'CoinGecko API' };
     }
     return { base: 'https://api.geckoterminal.com/api/v2', headers: {}, name: 'GeckoTerminal' };
   }
@@ -266,8 +264,7 @@
 
   /* ---------- Solana RPC ---------- */
   function rpcCall(method, params) {
-    var custom = els['rpc-url'].value.trim();
-    var endpoints = custom ? [custom] : DEFAULT_RPCS.slice();
+    var endpoints = H.rpcEndpoints(els['rpc-url'].value);
     var tryNext = function (i, lastErr) {
       if (i >= endpoints.length) throw lastErr || new Error('All RPC endpoints failed');
       if (typeof fetch !== 'function') throw new Error('This browser does not support fetch().');
@@ -290,7 +287,7 @@
     return tryNext(0);
   }
 
-  function fetchHoldings(wallet) {
+  function fetchHoldingsRpc(wallet) {
     var balanceP = rpcCall('getBalance', [wallet]).then(function (r) {
       return r && typeof r.value === 'number' ? r.value / 1e9 : null;
     }).catch(function () { return null; });
@@ -305,7 +302,9 @@
     return Promise.all([balanceP, accountsP]).then(function (out) {
       var solBalance = out[0], perProgram = out[1];
       if (perProgram.every(function (x) { return x === null; })) {
-        throw new Error('Could not reach any Solana RPC endpoint. Try again, or set a custom RPC in Settings.');
+        var err = new Error('Could not reach any Solana RPC endpoint.');
+        err.source = 'rpc';
+        throw err;
       }
       var byMint = new Map();
       perProgram.forEach(function (accounts) {
@@ -323,8 +322,78 @@
       var holdings = Array.from(byMint.entries()).map(function (e) {
         return { mint: e[0], amount: e[1] };
       });
-      return { solBalance: solBalance, holdings: holdings,
+      return { solBalance: solBalance, solPriceUsd: null, holdings: holdings,
+               source: 'Solana RPC',
                partial: perProgram.some(function (x) { return x === null; }) };
+    });
+  }
+
+  /*
+   * Primary holdings source when a CoinGecko key is set: wallet balances
+   * endpoint (Analyst+; Demo keys may be plan-gated and fall back to RPC).
+   * Paginates per_page=100 until a short page or total_holdings is covered.
+   */
+  function fetchHoldingsCg(wallet) {
+    var key = els['cg-key'].value.trim();
+    var keyType = els['cg-key-type'].value;
+    var ep = H.balancesEndpoint(keyType);
+    var headers = {};
+    headers[ep.headerName] = key;
+    var pages = [];
+    var fetched = 0;
+    var fetchPage = function (page) {
+      var url = H.balancesUrl(wallet, keyType, page, 100);
+      return fetchJson(url, headers).then(function (json) {
+        var parsed = H.parseBalancesResponse(json);
+        pages.push(parsed);
+        fetched += parsed.pageCount;
+        var more = parsed.pageCount >= 100 && page < 10 &&
+          (parsed.totalHoldings === null || fetched < parsed.totalHoldings);
+        return more ? fetchPage(page + 1) : null;
+      });
+    };
+    return fetchPage(1).then(function () {
+      var merged = H.mergeBalancePages(pages);
+      return {
+        solBalance: merged.solBalance,
+        solPriceUsd: merged.solPriceUsd,
+        holdings: merged.holdings,
+        source: 'CoinGecko wallet balances',
+        partial: merged.skipped > 0,
+        skipped: merged.skipped
+      };
+    }).catch(function (err) {
+      err.source = 'balances';
+      throw err;
+    });
+  }
+
+  /*
+   * Holdings dispatch: CoinGecko balances first when a key is set, Solana
+   * RPC as fallback (and the only path without a key). If both fail, the
+   * error tells the user the actual fix instead of a bare RPC failure.
+   */
+  function fetchHoldings(wallet) {
+    var hasKey = !!els['cg-key'].value.trim();
+    if (H.chooseHoldingsSource(hasKey) !== 'coingecko-balances') {
+      return fetchHoldingsRpc(wallet).catch(function () {
+        throw new Error(H.holdingsErrorMessage({ hasKey: false }));
+      });
+    }
+    return fetchHoldingsCg(wallet).catch(function (balancesErr) {
+      return fetchHoldingsRpc(wallet).then(function (out) {
+        out.warning = 'CoinGecko wallet balances failed (' +
+          (balancesErr.code ? 'HTTP ' + balancesErr.code : 'network error') +
+          '); holdings came from the Solana RPC fallback.';
+        return out;
+      }).catch(function () {
+        throw new Error(H.holdingsErrorMessage({
+          hasKey: true,
+          keyType: els['cg-key-type'].value,
+          balancesStatus: balancesErr.code || null,
+          rpcFailed: true
+        }));
+      });
     });
   }
 
@@ -335,8 +404,8 @@
       var m = entry.market;
       var row = {
         mint: h.mint, amount: h.amount, lookup: entry.lookup, market: m,
-        symbol: (m && m.symbol) || shortAddr(h.mint),
-        name: (m && m.name) || 'Unknown token',
+        symbol: (m && m.symbol) || h.symbol || shortAddr(h.mint),
+        name: (m && m.name) || h.name || 'Unknown token',
         imageUrl: m ? m.imageUrl : null,
         priceUsd: m ? m.priceUsd : null,
         liquidityUsd: m ? m.liquidityUsd : null,
@@ -604,17 +673,22 @@
     setBusy(true);
     state.sampleMode = false;
     els['sample-banner'].hidden = true;
-    setStatus('Scanning token accounts on Solana…');
+    setStatus(els['cg-key'].value.trim()
+      ? 'Reading wallet balances via CoinGecko…'
+      : 'Scanning token accounts on Solana…');
     setProgress(0, 1);
 
     fetchHoldings(wallet).then(function (out) {
       state.wallet = wallet;
       state.solBalance = out.solBalance;
+      state.solPriceUsd = out.solPriceUsd || null;
       var holdings = out.holdings;
       if (!holdings.length) {
-        state.rows = []; state.solPriceUsd = null;
-        setStatus(out.partial ? 'One token program query failed; no holdings found in the other.'
-                              : 'No SPL token holdings in this wallet.');
+        // Empty wallet is a clean verdict, not an error.
+        state.rows = [];
+        setStatus('No SPL token holdings in this wallet' +
+          (out.source ? ' (via ' + out.source + ')' : '') + '.' +
+          (out.warning ? ' ' + out.warning : ''));
         render(); setBusy(false); setProgress(1, 1);
         return;
       }
@@ -630,13 +704,15 @@
           state.rows = rows;
           // SOL price for the native-balance card, from wrapped SOL market data if present
           var wsol = marketByMint.get('So11111111111111111111111111111111111111112');
-          state.solPriceUsd = wsol && wsol.market ? wsol.market.priceUsd : null;
+          if (wsol && wsol.market && wsol.market.priceUsd) state.solPriceUsd = wsol.market.priceUsd;
           render(); // progressive: show triage before pool-name decoration
           var unknown = rows.filter(function (r) { return r.lookup === 'error'; }).length;
           setStatus('Done. ' + holdings.length + ' tokens triaged' +
+            (out.source ? ' (holdings via ' + out.source + ')' : '') +
             (overflow.length ? ' (first ' + MAX_ENRICH + ' enriched; rest marked unknown)' : '') +
             (unknown ? ' — ' + unknown + ' lookup(s) failed, shown as unknown.' : '.') +
-            (out.partial ? ' Note: one token-program query failed; results may be partial.' : ''));
+            (out.partial ? ' Note: some holdings data was partial; results may be incomplete.' : '') +
+            (out.warning ? ' ' + out.warning : ''));
           return enrichPools(rows).then(render);
         });
     }).catch(function (err) {
